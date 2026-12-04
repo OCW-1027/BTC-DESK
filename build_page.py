@@ -514,6 +514,17 @@ if(F.length){{
                 shutil.copy2(src, os.path.join(pub, fn))
                 print(f"  static: {fn}")
 
+    # 백테스트·전진검증 데이터는 리포에 커밋된 data/ 에서 직접 가져온다.
+    # (예전에는 워크플로가 static/ 으로 복사했는데, backtest.py 는 하루 한 번만
+    #  돌기 때문에 나머지 실행에서는 backtest.json 이 빠진 채 배포되어 404 가 났다.)
+    for fn in ("backtest.json", "forward.json"):
+        src = os.path.join(BASE, "data", fn)
+        if os.path.isfile(src):
+            shutil.copy2(src, os.path.join(pub, fn))
+            print(f"  data: {fn}")
+        else:
+            print(f"  data: {fn} 없음 — 건너뜀")
+
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(os.path.join(os.path.dirname(OUT), "btc.json"), "w", encoding="utf-8") as jf:
         json.dump(slim, jf, ensure_ascii=False, indent=1)

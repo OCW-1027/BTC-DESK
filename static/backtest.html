@@ -160,11 +160,16 @@ function showFwd(){
   if(!FWD){ el.innerHTML='<div class="wrap">기록이 아직 없습니다. signal_log.py 가 1회 이상 실행되어야 합니다.</div>'; return; }
   var html='<div class="note" style="margin-bottom:12px"><b>전진 검증이란</b> — 백테스트는 과거 데이터에 맞춰 규칙을 고른 결과라 낙관적일 수밖에 없습니다. '+
    '여기 기록되는 신호는 <b>발생 시점에 저장</b>되고 이후 결과로 채점되므로 사후 조정이 불가능합니다. '+
-   '표본이 쌓일수록 백테스트 수치와 비교해 과최적화 여부를 판단할 수 있습니다.</div>';
+   '표본이 쌓일수록 백테스트 수치와 비교해 과최적화 여부를 판단할 수 있습니다.<br>'+
+   '<b>소급</b> 표시는 봉 확정 후 12시간 넘게 지나 기록된 신호입니다. 규칙은 그 전에 고정돼 있었으므로 '+
+   '표본으로는 유효하지만, 실시간으로 저장된 기록은 아닙니다. '+
+   '2026-09-20 ~ 12-05 구간은 데이터 갱신 오류로 기록이 멈춰 있었고 나중에 소급해 채웠습니다.</div>';
   Object.keys(FWD.summary).forEach(function(tf){
     var s2=FWD.summary[tf];
     html+='<div class="wrap"><h2>'+s2.ko+'</h2><div class="sub">기록 시작 '+(s2.since||'—')+
-      ' · 총 '+s2.total+'건 (확정 '+s2.done+' / 진행중 '+s2.open+')</div>';
+      ' · 총 '+s2.total+'건 (확정 '+s2.done+' / 진행중 '+s2.open+
+      (s2.backfilled!=null?' / 그중 소급 '+s2.backfilled:'')+')'+
+      (s2.last_bar?' · 데이터 최종 봉 <b>'+s2.last_bar+'</b> JST':'')+'</div>';
     if(s2.rules.length){
       html+='<table><thead><tr><th>규칙</th><th>표본</th><th>승률</th><th>순기대</th><th>t</th>'+
         '<th>PF</th><th>평균MAE</th><th>백테스트 대비</th></tr></thead><tbody>';
@@ -185,7 +190,10 @@ function showFwd(){
       s2.recent.forEach(function(r){
         var st = r.done? (r.ret>0?'<span class="u">+'+f(r.ret)+'%</span>':'<span class="d">'+f(r.ret)+'%</span>')
                        : '<span class="n">진행중 '+(r.unrealized!=null?sg(r.unrealized)+'%':'')+'</span>';
-        html+='<tr><td>'+r.at+'</td><td style="text-align:left">'+(r.key||'')+'</td>'+
+        var nm=r.key||'';
+        if(D&&D.results[tf]){ var m0=D.results[tf].filter(function(x){return x.key===r.key})[0]; if(m0) nm=m0.ko; }
+        html+='<tr><td>'+r.at+'</td><td style="text-align:left">'+nm+
+          (r.bf?' <span class="vb 무">소급</span>':'')+'</td>'+
           '<td>'+(r.side>0?'<span class="side l">롱</span>':'<span class="side s">숏</span>')+'</td>'+
           '<td>'+(r.entry?r.entry.toLocaleString():'')+'</td><td>'+st+'</td></tr>';
       });

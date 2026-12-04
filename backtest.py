@@ -39,33 +39,74 @@ def http_json(url, retries=4):
     raise last
 
 
-def fetch(bar, need):
-    """OKX 과거 봉 수집. 캐시가 있으면 재사용."""
-    os.makedirs(CACHE, exist_ok=True)
+def _load_cache(bar):
     cf = os.path.join(CACHE, f"{bar}.json")
-    if os.path.exists(cf):
-        try:
-            d = json.load(open(cf, encoding="utf-8"))
-            if len(d) >= need * 0.9:
-                print(f"  {bar}: 캐시 {len(d)}봉")
-                return d
-        except Exception:
-            pass
+    if not os.path.exists(cf):
+        return []
+    try:
+        d = json.load(open(cf, encoding="utf-8"))
+        return [r for r in d if isinstance(r, list) and len(r) >= 5]
+    except Exception as e:
+        print(f"  {bar}: 캐시 읽기 실패({type(e).__name__}) — 새로 수집")
+        return []
 
-    rows, after = [], ""
-    while len(rows) < need:
-        url = ("https://www.okx.com/api/v5/market/history-candles"
-               f"?instId=BTC-USDT-SWAP&bar={bar}&limit=100{after}")
-        d = http_json(url)["data"]
-        if not d:
-            break
-        rows += d
-        after = "&after=" + d[-1][0]
-        time.sleep(0.1)
-    rows = sorted(rows, key=lambda r: int(r[0]))
-    out = [[int(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4])] for r in rows]
-    json.dump(out, open(cf, "w"), separators=(",", ":"))
-    print(f"  {bar}: 수집 {len(out)}봉")
+
+def fetch(bar, need, save=True):
+    """OKX 봉 수집. 캐시를 기반으로 '캐시 마지막 봉 이후'만 받아서 이어 붙인다.
+
+    예전에는 캐시가 있으면 그대로 반환해서, 캐시가 리포에 커밋된 뒤로는
+    데이터가 영영 갱신되지 않았다(2026-09-20 에서 정지). 지금은 매번 최신
+    구간을 받아 병합한다. 수집이 실패하면 캐시만으로 계속 진행하되 로그로 알린다.
+
+    - 미확정 봉(confirm=0, 아직 진행 중인 봉)은 버린다. 신호는 확정 봉만으로 판정.
+    - save=False 면 캐시 파일을 쓰지 않는다(신호 로거용: 커밋 용량 절약).
+    """
+    os.makedirs(CACHE, exist_ok=True)
+    cache = _load_cache(bar)
+    by_t = {int(r[0]): r for r in cache}
+    last_t = max(by_t) if by_t else None
+
+    got, after, stale = 0, "", False
+    try:
+        while True:
+            url = ("https://www.okx.com/api/v5/market/history-candles"
+                   f"?instId=BTC-USDT-SWAP&bar={bar}&limit=100{after}")
+            d = http_json(url)["data"]
+            if not d:
+                break
+            for r in d:
+                if len(r) > 8 and r[8] == "0":
+                    continue                      # 진행 중인 봉 제외
+                by_t[int(r[0])] = [int(r[0]), float(r[1]), float(r[2]),
+                                   float(r[3]), float(r[4])]
+                got += 1
+            oldest = int(d[-1][0])
+            if last_t is not None and oldest <= last_t:
+                break                             # 캐시와 이어졌다
+            if last_t is None and len(by_t) >= need:
+                break                             # 최초 수집 완료
+            if got > need + 500:
+                break                             # 안전장치
+            after = "&after=" + d[-1][0]
+            time.sleep(0.1)
+    except Exception as e:
+        stale = True
+        print(f"  {bar}: [경고] 최신 봉 수집 실패({type(e).__name__}: {str(e)[:60]}) — 캐시로 진행")
+        if cache:
+            # 중간에 끊기면 캐시 끝과 새 데이터 사이에 구멍이 생긴다.
+            # 구멍 난 시계열로 지표를 계산하지 않도록 받은 것을 버리고 캐시만 쓴다.
+            by_t = {int(r[0]): r for r in cache}
+
+    out = [by_t[t] for t in sorted(by_t)][-need:]
+    if save and out and not stale:
+        cf = os.path.join(CACHE, f"{bar}.json")
+        tmp = cf + ".tmp"
+        json.dump(out, open(tmp, "w"), separators=(",", ":"))
+        os.replace(tmp, cf)
+    new_n = sum(1 for r in out if last_t is None or r[0] > last_t)
+    last_s = datetime.fromtimestamp(out[-1][0] / 1000, JST).strftime("%m-%d %H:%M") if out else "—"
+    print(f"  {bar}: {len(out)}봉 (신규 {new_n}) 최종 봉 {last_s} JST"
+          + (" [캐시만 사용]" if stale else ""))
     return out
 
 

@@ -22,6 +22,11 @@ OUT = os.path.join(BASE, "data")
 JST = timezone(timedelta(hours=9))
 
 HPB = {"15m": 0.25, "1H": 1, "4H": 4, "1D": 24}
+BAR_MS = {"15m": 900_000, "1H": 3_600_000, "4H": 14_400_000, "1D": 86_400_000}
+# 봉이 확정된 뒤 이 시간 넘게 지나서 기록된 신호는 '소급(backfill)'으로 표시한다.
+# 정상 운영(4시간 주기 + GitHub 지연)에서는 넘지 않는 값.
+LATE_MS = 12 * 3_600_000
+MAX_ROWS = 12000
 
 
 def load_lines(path):
@@ -101,8 +106,8 @@ def run():
     summary = {}
 
     for bar, ko, need, per_day in BT.TFS:
-        # 최신 데이터 (캐시 무시하고 최근분만 새로 수집)
-        cands = BT.fetch(bar, min(need, 3000))
+        # 캐시 + 최신 구간 병합. 캐시 파일은 쓰지 않는다(하루 한 번 backtest.py 가 갱신).
+        cands = BT.fetch(bar, need, save=False)
         if len(cands) < 300:
             continue
         d = BT.build(cands)
@@ -111,10 +116,18 @@ def run():
         rows = load_lines(path)
         known = set(str(r["t"]) + "|" + r["key"] for r in rows if "t" in r and "key" in r)
 
-        # 최근 구간에서 신규 신호 탐지 (과거 소급 기록은 하지 않음)
+        # 마지막으로 기록된 신호 이후 전 구간을 스캔한다.
+        # 예전처럼 '최근 40봉'만 보면 실행이 오래 끊겼을 때 그 사이 신호가 영영 빠진다.
         first_run = len(rows) == 0
-        scan_from = max(210, d["n"] - (200 if first_run else 40))
-        added = 0
+        if first_run:
+            scan_from = d["n"] - 200
+        else:
+            last_t = max(r["t"] for r in rows)
+            resume = next((i for i, t in enumerate(d["t"]) if t >= last_t), d["n"] - 40)
+            scan_from = min(d["n"] - 40, resume)
+        scan_from = max(210, scan_from)
+        now_ms = int(time.time() * 1000)
+        added = late = 0
         for i in range(scan_from, d["n"] - 1):
             atr = d["atr"][i]
             entry = d["o"][i + 1]
@@ -137,13 +150,19 @@ def run():
                     "sl": round(entry - side * atr * 1.5, 2),
                     "tp": round(entry + side * atr * 3.0, 2),
                     "done": False,
+                    "rec": now_ms,
                 })
+                # 봉 확정 후 한참 지나 기록된 것은 실시간 기록이 아니므로 구분한다
+                if now_ms - (d["t"][i] + BAR_MS[bar]) > LATE_MS:
+                    rows[-1]["bf"] = True
+                    late += 1
                 added += 1
 
         rows.sort(key=lambda r: r["t"])
         # 오래된 확정분은 요약만 남기고 정리 (파일 비대 방지)
-        if len(rows) > 4000:
-            rows = rows[-4000:]
+        if len(rows) > MAX_ROWS:
+            print(f"  {bar}: [주의] 기록 {len(rows)}건 중 오래된 {len(rows) - MAX_ROWS}건을 정리")
+            rows = rows[-MAX_ROWS:]
         ch = score_open(rows, d, hold)
         save_lines(path, rows)
 
@@ -168,14 +187,17 @@ def run():
         summary[bar] = {
             "ko": ko, "total": len(rows), "done": len(done), "open": len(openn),
             "since": rows[0]["at"] if rows else None,
+            "last_signal": rows[-1]["at"] if rows else None,
+            "last_bar": datetime.fromtimestamp(d["t"][-1] / 1000, JST).strftime("%Y-%m-%d %H:%M"),
+            "backfilled": sum(1 for r in rows if r.get("bf")),
             "rules": stats_rows,
             "recent": [
                 {k: r.get(k) for k in ("at", "key", "side", "entry", "sl", "tp",
-                                       "done", "ret", "how", "unrealized")}
+                                       "done", "ret", "how", "unrealized", "bf")}
                 for r in rows[-12:][::-1]
             ],
         }
-        print(f"  {bar}: 신규 {added} | 확정 {len(done)} | 진행중 {len(openn)}"
+        print(f"  {bar}: 신규 {added} (그중 소급 {late}) | 확정 {len(done)} | 진행중 {len(openn)}"
               f" | 이번 채점 {ch}")
 
     payload = {
